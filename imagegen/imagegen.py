@@ -10,7 +10,7 @@ Why
 fir's driving model is a text/agent model; its catalog only tracks *input*
 modalities. Image generation therefore cannot be "the model" — it has to be
 a tool. This extension calls an OpenAI-compatible chat-completions endpoint
-with ``modalities: ["image","text"]``, writes the resulting PNG to disk and
+with ``modalities: ["image","text"]``, writes the resulting image to disk and
 hands back a path the agent can deliver (e.g. poe-acp's ``poe-attach``).
 
 Provider policy
@@ -304,6 +304,23 @@ def _extract_images(message: dict) -> list[bytes]:
 # --------------------------------------------------------------------------
 
 
+def _image_type(blob: bytes) -> str:
+    """File extension from the bytes. Models return JPEG as often as PNG, and a
+    wrong extension makes a later read send the wrong media type."""
+    if blob.startswith(b"\xff\xd8\xff"):
+        return "jpg"
+    if blob.startswith((b"GIF87a", b"GIF89a")):
+        return "gif"
+    if blob[:4] == b"RIFF" and blob[8:12] == b"WEBP":
+        return "webp"
+    return "png"
+
+
+def _image_mime(blob: bytes) -> str:
+    ext = _image_type(blob)
+    return "image/jpeg" if ext == "jpg" else f"image/{ext}"
+
+
 @contextlib.contextmanager
 def _heartbeat(ctx: "fir_ext.Context", label: str, every: float = 5.0):
     """Keep the host-side tool_call deadline alive during a silent HTTP wait.
@@ -340,7 +357,7 @@ def _heartbeat(ctx: "fir_ext.Context", label: str, every: float = 5.0):
 @fir_ext.tool(
     name="generate_image",
     description=(
-        "Generate an image from a text prompt and save it as a PNG on this host. "
+        "Generate an image from a text prompt and save it on this host. "
         "Returns the file path — deliver it to the user with the relay's attach "
         "directive (e.g. poe-attach ... inline). Defaults to OpenRouter; pass "
         "provider='poe' to bill Poe points instead (never chosen implicitly, "
@@ -440,7 +457,7 @@ def generate_image(params: dict, ctx: fir_ext.Context) -> dict:
         if not p.exists():
             return _err(f"input image not found: {p}")
         b64 = base64.b64encode(p.read_bytes()).decode()
-        mime = "image/png" if p.suffix.lower() == ".png" else "image/jpeg"
+        mime = _image_mime(p.read_bytes())
         content = [
             {"type": "text", "text": prompt},
             {"type": "image_url", "image_url": {"url": f"data:{mime};base64,{b64}"}},
@@ -486,7 +503,7 @@ def generate_image(params: dict, ctx: fir_ext.Context) -> dict:
     paths = []
     for idx, blob in enumerate(blobs):
         suffix = "" if len(blobs) == 1 else f"-{idx + 1}"
-        path = OUT_DIR / f"img-{stamp}{suffix}.png"
+        path = OUT_DIR / f"img-{stamp}{suffix}.{_image_type(blob)}"
         path.write_bytes(blob)
         paths.append(str(path))
 
